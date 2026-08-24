@@ -216,7 +216,8 @@ function HomeScreen({
   const capacity = calculateCapacity(active);
   const now = active.find((task) => task.status === "In progress") ?? active.find((task) => task.kind === "Responsibility");
   const next = active.find((task) => task.id !== now?.id && task.kind === "Responsibility");
-  const later = active.find((task) => task.kind === "Investment");
+  const investments = active.filter((task) => task.kind === "Investment");
+  const later = investments[0];
   const pending = state.thoughts.filter((thought) => thought.status === "Captured").length;
 
   return (
@@ -244,7 +245,7 @@ function HomeScreen({
 
       <section className="home-group protected-block">
         <div className="section-title"><h2>Protected investment</h2><span>Keep</span></div>
-        {later && <TaskCard task={later} onStart={onStart} onComplete={onComplete} compact />}
+        {investments.map((task) => <TaskCard key={task.id} task={task} onStart={onStart} onComplete={onComplete} compact />)}
         <p className="protect-note">This time is protected capacity, not leftover time.</p>
       </section>
 
