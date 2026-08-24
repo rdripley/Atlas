@@ -237,7 +237,7 @@ function HomeScreen({
 
       <section className="home-group">
         <div className="section-title"><h2>Responsibilities</h2><span>Required</span></div>
-        {active.filter((task) => task.kind === "Responsibility").slice(0, 2).map((task) => (
+        {active.filter((task) => task.kind === "Responsibility").map((task) => (
           <TaskCard key={task.id} task={task} onStart={onStart} onComplete={onComplete} compact />
         ))}
       </section>
@@ -380,7 +380,7 @@ function InboxScreen({
 }: {
   thoughts: Thought[];
   onPrediction: (thought: Thought, prediction: Prediction) => void;
-  onPlan: (thought: Thought, plannedFor: string | null, openPlan?: boolean) => void;
+  onPlan: (thought: Thought, plannedFor: string | null) => void;
 }) {
   const pending = thoughts.filter((thought) => thought.status === "Captured" || thought.status === "Seen");
   return (
@@ -445,7 +445,7 @@ function InboxScheduleActions({
   onPlan,
 }: {
   thought: Thought;
-  onPlan: (thought: Thought, plannedFor: string | null, openPlan?: boolean) => void;
+  onPlan: (thought: Thought, plannedFor: string | null) => void;
 }) {
   type ScheduleChoice = "today" | "tomorrow" | "date" | "whenever";
   const inferredChoice: ScheduleChoice =
@@ -504,13 +504,6 @@ function InboxScheduleActions({
           onClick={() => onPlan(thought, plannedFor)}
         >
           {buttonLabel}
-        </button>
-        <button
-          className="secondary-button"
-          disabled={choice === "date" && !chosenDate}
-          onClick={() => onPlan(thought, plannedFor, true)}
-        >
-          Add &amp; view plan
         </button>
       </div>
     </div>
@@ -1142,7 +1135,7 @@ export default function AtlasApp({ initialState, fixedProfile, onStateChange, on
     setToast("Correction saved. Atlas will reuse it for similar inputs.");
   }
 
-  function addThoughtToPlan(thought: Thought, plannedFor: string | null, openPlan = false) {
+  function addThoughtToPlan(thought: Thought, plannedFor: string | null) {
     const today = localDateKey();
     const tomorrow = localDateKey(1);
     const section =
@@ -1180,7 +1173,6 @@ export default function AtlasApp({ initialState, fixedProfile, onStateChange, on
             ? "tomorrow"
             : displayDate(plannedFor);
     setToast(`${task.title} added to ${destination}.`);
-    if (openPlan) navigate("plan");
   }
 
   function startTask(task: Task) {

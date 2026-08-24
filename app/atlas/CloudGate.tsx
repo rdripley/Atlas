@@ -371,7 +371,14 @@ export default function CloudGate() {
   useEffect(() => {
     if (!membership || !session) return;
     getNotificationStatus()
-      .then(setNotificationStatus)
+      .then(async (status) => {
+        if (status === "enabled") {
+          const repairedStatus = await enableNotifications(session.user.id, membership.householdId);
+          setNotificationStatus(repairedStatus);
+          return;
+        }
+        setNotificationStatus(status);
+      })
       .catch(() => setNotificationStatus("disabled"));
   }, [membership, session]);
 
