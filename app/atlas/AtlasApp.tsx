@@ -2,9 +2,8 @@
 
 import { FormEvent, useEffect, useMemo, useRef, useState } from "react";
 import { calculateCapacity, formatMinutes } from "./capacity";
-import { planningConversation } from "./conversations";
 import { inferThought } from "./inference";
-import { effortWarning, recommendedPlan } from "./scheduling";
+import { effortWarning } from "./scheduling";
 import { createSeedState } from "./seed";
 import { loadState, saveState } from "./storage";
 import type {
@@ -20,6 +19,8 @@ import type {
 import type { NotificationStatus } from "./notifications";
 
 const timings: Timing[] = ["Urgent", "On the way home", "Today", "This week", "Whenever"];
+const eveningBuffer = 25;
+const optionalTaskMinutes = 45;
 
 const plannerNav: Array<{ screen: Screen; label: string; icon: string }> = [
   { screen: "home", label: "Home", icon: "⌂" },
@@ -59,6 +60,10 @@ function taskIsForDate(task: Task, date: string) {
     return task.plannedFor === date || (date === localDateKey() && task.plannedFor < date);
   }
   return task.section === "Tomorrow" ? date === localDateKey(1) : date === localDateKey();
+}
+
+function todaySection(task: Task) {
+  return task.section === "Tomorrow" ? "Evening" : task.section;
 }
 
 function displayDate(date: string) {
@@ -186,7 +191,7 @@ function TaskCard({
         <div className="task-actions">
           {onStart && (
             <button className="text-button" onClick={() => onStart(task)}>
-              {task.status === "Parked" ? "Resume" : "Start"}
+              {task.status === "Parked" ? "Resume" : task.status === "In progress" ? "Open focus" : "Start"}
             </button>
           )}
           {onComplete && (
@@ -472,7 +477,7 @@ function InboxScheduleActions({
         ? "Add to today"
         : choice === "tomorrow"
           ? "Add to tomorrow"
-          : `Add to ${displayDate(chosenDate)}`;
+          : chosenDate ? `Add to ${displayDate(chosenDate)}` : "Choose a date";
 
   return (
     <div className="schedule-actions">
@@ -501,7 +506,7 @@ function InboxScheduleActions({
       <div className="schedule-submit-actions">
         <button
           className="primary-button"
-          disabled={choice === "date" && !chosenDate}
+          disabled={choice === "date" && (!chosenDate || chosenDate < localDateKey())}
           onClick={() => onPlan(thought, plannedFor)}
         >
           {buttonLabel}
@@ -530,9 +535,10 @@ function PlanScreen({
   const [conversation, setConversation] = useState<"recommend" | "why" | "approved">("recommend");
   const today = localDateKey();
   const tomorrow = localDateKey(1);
-  const todayTasks = state.tasks.filter((task) => taskIsForDate(task, today));
+  const todayTasks = state.tasks.filter((task) => task.status !== "Completed" && taskIsForDate(task, today));
   const capacity = calculateCapacity(todayTasks);
-  const recommendation = recommendedPlan(todayTasks, state.investments);
+  const investment = todayTasks.find((task) => task.id === "build-atlas");
+  const responsibilities = todayTasks.filter((task) => task.kind === "Responsibility");
   const warning = effortWarning(todayTasks);
   const sections: Task["section"][] = ["Morning", "Workday", "On the way home", "After work", "Evening", "Tomorrow"];
   const weekDates = Array.from({ length: 7 }, (_, index) => localDateKey(index));
@@ -543,7 +549,7 @@ function PlanScreen({
 
   return (
     <>
-      <ScreenHeading eyebrow="Protect what matters" title="Plan" description={`${capacity.label} available after work · 25 min buffer required`} />
+      <ScreenHeading eyebrow="Protect what matters" title="Plan" description={`${capacity.label} available after work · ${formatMinutes(capacity.plannedMinutes)} planned · ${eveningBuffer} min buffer target`} />
       <div className="segmented">
         {(["Day", "Week", "Now / Next / Later"] as const).map((item) => (
           <button key={item} className={view === item ? "active" : ""} onClick={() => setView(item)}>{item}</button>
@@ -566,8 +572,8 @@ function PlanScreen({
         </section>
       ) : view === "Now / Next / Later" ? (
         <section className="zoom-list">
-          {todayTasks.length ? ["Now", "Next", "Later"].map((label, index) => (
-            <div key={label}><span>{label}</span><TaskCard task={todayTasks[index] ?? todayTasks[0]} onStart={onStart} onComplete={onComplete} compact /></div>
+          {todayTasks.length ? todayTasks.slice(0, 3).map((task, index) => (
+            <div key={task.id}><span>{["Now", "Next", "Later"][index]}</span><TaskCard task={task} onStart={onStart} onComplete={onComplete} compact /></div>
           )) : <div className="empty-state"><strong>No tasks yet.</strong><p>Capture a thought to begin building your plan.</p></div>}
         </section>
       ) : (
@@ -577,7 +583,7 @@ function PlanScreen({
             const tasks = state.tasks.filter((task) =>
               task.status !== "Completed" &&
               taskIsForDate(task, date) &&
-              (section === "Tomorrow" || task.section === section)
+              (section === "Tomorrow" || todaySection(task) === section)
             );
             if (!tasks.length && !["Workday", "Morning"].includes(section)) return null;
             return (
@@ -610,26 +616,22 @@ function PlanScreen({
 
       {todayTasks.length > 0 && <section className="conversation-card">
         <div className="atlas-avatar">A</div>
-        {conversation === "approved" ? (
+        {conversation === "approved" && capacity.bufferMinutes >= eveningBuffer ? (
           <div><h2>Plan protected.</h2><p>The important work fits without overloading the evening.</p></div>
         ) : (
           <div className="conversation-copy">
-            <p>{planningConversation.intro}</p>
-            <p>{planningConversation.arrivals}</p>
-            <p>{planningConversation.investment}</p>
-            {conversation === "why" && <p className="why-callout">{planningConversation.why}</p>}
-            <h3>Recommended plan</h3>
+            {conversation === "why" && <p className="why-callout">A buffer leaves room for interruptions and gives you time to stop safely.</p>}
+            <h3>Today’s plan</h3>
             <ul>
-              {recommendation.responsibilities.map((task) => <li key={task.id}><span>{task.title}</span><b>{task.minutes} min</b></li>)}
-              <li className="protected-row"><span>Build Atlas <em>Protected</em></span><b>60 min</b></li>
-              <li><span>Buffer</span><b>25 min</b></li>
+              {responsibilities.map((task) => <li key={task.id}><span>{task.title}</span><b>{task.minutes} min</b></li>)}
+              {investment && <li className="protected-row"><span>{investment.title} <em>Protected</em></span><b>{investment.minutes} min</b></li>}
+              <li><span>Buffer remaining</span><b>{capacity.bufferMinutes} min</b></li>
             </ul>
             {warning && <p className="effort-warning">{warning}</p>}
             <p><strong>Approve this plan?</strong></p>
             <div className="card-actions wrap">
-              <button className="primary-button" onClick={() => setConversation("approved")}>Approve</button>
+              <button className="primary-button" disabled={capacity.bufferMinutes < eveningBuffer} onClick={() => setConversation("approved")}>Approve</button>
               <button className="secondary-button" onClick={() => setConversation("why")}>Ask why</button>
-              <button className="secondary-button">Protect Health instead</button>
             </div>
           </div>
         )}
@@ -642,10 +644,11 @@ function PlanScreen({
           <section className="tradeoff-modal" role="dialog" aria-modal="true" aria-labelledby="tradeoff-title">
             <span className="warning-mark">!</span>
             <p className="eyebrow">Direct tradeoff</p>
-            <h2 id="tradeoff-title">Adding this removes tonight’s App Development investment.</h2>
-            <p>This no longer fits today unless another task is removed.</p>
+            <h2 id="tradeoff-title">This task exceeds today’s available capacity.</h2>
+            <p>Move the household task to tomorrow to keep today’s plan.</p>
             <button className="primary-button" onClick={() => onResolveTradeoff(true)}>Move household task to tomorrow</button>
-            <button className="danger-button" onClick={() => onResolveTradeoff(false)}>Replace investment anyway</button>
+            {investment?.status === "Ready" && capacity.plannedMinutes - investment.minutes + optionalTaskMinutes + eveningBuffer <= capacity.availableMinutes &&
+              <button className="danger-button" onClick={() => onResolveTradeoff(false)}>Move App Development to tomorrow instead</button>}
           </section>
         </div>
       )}
@@ -782,23 +785,26 @@ function InvestmentsScreen({
 
 function ParkingWorkflow({
   task,
+  urgent,
   onCancel,
   onPark,
 }: {
   task: Task;
+  urgent?: Thought;
   onCancel: () => void;
-  onPark: (values: { completed: string; remains: string; nextAction: string; futureNote: string; resumeWindow: string }) => void;
+  onPark: (values: ParkingDetails) => void;
 }) {
-  const [completed, setCompleted] = useState(task.projectId ? "Measured the damaged area and photographed the wall" : "Finished the planning flow and saved the current implementation");
-  const [remains, setRemains] = useState(task.projectId ? "Choose the repair method and buy materials" : "Test the focus and parking flow");
-  const [nextAction, setNextAction] = useState(task.projectId ? "Buy patch, mesh tape, and sanding sponge" : "Open the focus flow and run the acceptance scenario");
+  const [completed, setCompleted] = useState("");
+  const [remains, setRemains] = useState("");
+  const [nextAction, setNextAction] = useState(task.currentStep ?? "");
   const [futureNote, setFutureNote] = useState("");
-  const [resumeWindow, setResumeWindow] = useState("Saturday at 9:00 AM");
+  const [resumeDate, setResumeDate] = useState(localDateKey(1));
 
   return (
     <section className="parking-workflow">
       <button className="back-button" onClick={onCancel}>← Back to focus</button>
       <ScreenHeading eyebrow="Stop safely" title={`Park ${task.title}`} description="Preserve the context so Future You can resume without reconstruction." />
+      {urgent && <p role="status">Up next · {urgent.text}</p>}
       <div className="parking-steps">
         <label><span>1</span> What was completed?
           <textarea value={completed} onChange={(event) => setCompleted(event.target.value)} rows={2} />
@@ -812,24 +818,22 @@ function ParkingWorkflow({
         <label className="future-input"><span>4</span> What should Future You know before starting again?
           <textarea value={futureNote} onChange={(event) => setFutureNote(event.target.value)} placeholder="The measurements are in the photo. Start with the materials list…" rows={3} />
         </label>
-        <label><span>5</span> Resume window
-          <select value={resumeWindow} onChange={(event) => setResumeWindow(event.target.value)}>
-            <option>Saturday at 9:00 AM</option>
-            <option>Tomorrow at 6:00 PM</option>
-            <option>Wednesday at 7:30 PM</option>
-          </select>
+        <label><span>5</span> Resume date
+          <input type="date" min={localDateKey()} value={resumeDate} onChange={(event) => setResumeDate(event.target.value)} />
         </label>
       </div>
       <button
         className="primary-button wide-button"
-        disabled={!futureNote.trim()}
-        onClick={() => onPark({ completed, remains, nextAction, futureNote, resumeWindow })}
+        disabled={!futureNote.trim() || !nextAction.trim() || !resumeDate || resumeDate < localDateKey()}
+        onClick={() => onPark({ completed: completed.trim(), remains: remains.trim(), nextAction: nextAction.trim(), futureNote: futureNote.trim(), resumeDate })}
       >
-        Park and preserve context
+        {urgent ? "Park and start urgent request" : "Park and preserve context"}
       </button>
     </section>
   );
 }
+
+type ParkingDetails = { completed: string; remains: string; nextAction: string; futureNote: string; resumeDate: string };
 
 function FocusScreen({
   state,
@@ -842,18 +846,26 @@ function FocusScreen({
 }: {
   state: AtlasState;
   onComplete: (task: Task) => void;
-  onOverrun: () => void;
+  onOverrun?: () => void;
   onContinue: (minutes: number) => void;
   onParking: () => void;
   onReplan: () => void;
   onUrgent: (thought: Thought) => void;
 }) {
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, []);
   const focus = state.focus;
   const task = state.tasks.find((item) => item.id === focus?.taskId);
   const urgent = state.thoughts.slice().reverse().find((thought) => thought.urgent && thought.status === "Captured");
   if (!focus || !task) return <div className="empty-state"><strong>No active focus session.</strong></div>;
   const project = state.projects.find((item) => item.id === task.projectId);
   const savedNote = task.futureNote ?? project?.parkingHistory.at(-1)?.futureNote;
+  const stopAt = Date.parse(focus.endsAt ?? "") || Date.parse(focus.startedAt) + focus.remainingMinutes * 60_000;
+  const minutesLeft = focus.overrun ? 0 : Math.min(focus.remainingMinutes, Math.max(0, Math.ceil((stopAt - now) / 60_000)));
+  const shouldStop = minutesLeft === 0;
 
   return (
     <div className="focus-shell">
@@ -881,8 +893,8 @@ function FocusScreen({
           <strong>{task.currentStep ?? "Complete this focused work session"}</strong>
         </div>
         <div className="focus-time">
-          <div><span>Remaining</span><strong>{focus.remainingMinutes} min</strong></div>
-          <div><span>Planned stop</span><strong>8:30 PM</strong></div>
+          <div><span>Remaining</span><strong>{minutesLeft} min</strong></div>
+          <div><span>Planned stop</span><strong>{new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" }).format(stopAt)}</strong></div>
         </div>
         <div className="goal-line"><span>End goal</span><p>{task.endGoal ?? "Finish the action with enough context to stop safely."}</p></div>
 
@@ -891,14 +903,14 @@ function FocusScreen({
           <p>Marks this complete and returns to Today. The optional steps can be skipped.</p>
         </section>
 
-        {!focus.overrun ? (
-          <button className="secondary-button wide-button demo-control" onClick={onOverrun}>Simulate planned stopping time</button>
+        <button className="secondary-button wide-button" onClick={onParking}>Park task</button>
+        {!shouldStop ? (
+          onOverrun && <button className="secondary-button wide-button demo-control" onClick={onOverrun}>Simulate planned stopping time</button>
         ) : (
           <section className="overrun-warning" role="alert">
             <span className="warning-mark">!</span>
             <h2>You are over the planned time.</h2>
-            <p>{task.kind === "Investment" ? "Continuing removes the next task from today." : "Continuing will use tonight’s App Development block."}</p>
-            <p><strong>Stop at the next safe point or remove another task.</strong></p>
+            <p><strong>Stop at the next safe point or give this task more time.</strong></p>
             <div className="overrun-actions">
               <button className="primary-button" onClick={onParking}>Stop at the next safe point</button>
               <button className="secondary-button" onClick={() => onContinue(10)}>Continue 10 minutes</button>
@@ -1057,6 +1069,7 @@ export default function AtlasApp({ initialState, fixedProfile, onStateChange, on
   const [screen, setScreen] = useState<Screen>("home");
   const [tradeoff, setTradeoff] = useState(false);
   const [parking, setParking] = useState(false);
+  const [urgentToHandle, setUrgentToHandle] = useState<Thought>();
   const [toast, setToast] = useState("");
   const initialCloudState = useRef(initialState);
 
@@ -1100,11 +1113,13 @@ export default function AtlasApp({ initialState, fixedProfile, onStateChange, on
     updateState((current) => ({ ...current, profile: nextProfile }));
     setScreen(nextProfile === "planner" ? (pending > 0 ? "inbox" : "home") : "capture");
     setParking(false);
+    setUrgentToHandle(undefined);
   }
 
   function navigate(next: Screen) {
     setScreen(next);
     setParking(false);
+    setUrgentToHandle(undefined);
     window.scrollTo({ top: 0, behavior: "smooth" });
   }
 
@@ -1127,7 +1142,9 @@ export default function AtlasApp({ initialState, fixedProfile, onStateChange, on
   function correctPrediction(thought: Thought, prediction: Prediction) {
     updateState((current) => ({
       ...current,
-      thoughts: current.thoughts.map((item) => item.id === thought.id ? { ...item, prediction } : item),
+      thoughts: current.thoughts.map((item) => item.id === thought.id
+        ? { ...item, prediction, timing: prediction.timing, urgent: prediction.timing === "Urgent" }
+        : item),
       corrections: [
         ...current.corrections.filter((item) => item.phrase !== thought.text.split(" ")[0]),
         { phrase: thought.text.split(" ").slice(0, 2).join(" "), prediction },
@@ -1140,9 +1157,7 @@ export default function AtlasApp({ initialState, fixedProfile, onStateChange, on
     const today = localDateKey();
     const tomorrow = localDateKey(1);
     const section =
-      plannedFor === tomorrow
-        ? "Tomorrow"
-        : thought.prediction.timing === "On the way home" && plannedFor === today
+      thought.prediction.timing === "On the way home"
         ? "On the way home"
         : thought.prediction.timing === "Urgent"
           ? "After work"
@@ -1151,7 +1166,7 @@ export default function AtlasApp({ initialState, fixedProfile, onStateChange, on
       id: makeId("task"),
       title: thought.text.replace(/[.!]$/, ""),
       size: thought.prediction.size,
-      minutes: thought.prediction.minutes,
+      minutes: Math.max(5, thought.prediction.minutes || 5),
       status: "Ready",
       kind: thought.prediction.type.includes("investment") ? "Investment" : "Responsibility",
       section,
@@ -1177,6 +1192,11 @@ export default function AtlasApp({ initialState, fixedProfile, onStateChange, on
   }
 
   function startTask(task: Task) {
+    if (state.focus) {
+      if (state.focus.taskId !== task.id) setToast("Park or finish your active task before starting another.");
+      navigate("focus");
+      return;
+    }
     const project = state.projects.find((item) => item.id === task.projectId);
     const resumed =
       task.status === "Parked" &&
@@ -1186,6 +1206,7 @@ export default function AtlasApp({ initialState, fixedProfile, onStateChange, on
       startedAt: new Date().toISOString(),
       plannedMinutes: task.minutes,
       remainingMinutes: task.minutes,
+      endsAt: new Date(Date.now() + task.minutes * 60_000).toISOString(),
       overrun: false,
       resumed,
     };
@@ -1207,7 +1228,7 @@ export default function AtlasApp({ initialState, fixedProfile, onStateChange, on
       ),
       thoughts: current.thoughts.map((thought) =>
         thought.id === task.sourceThoughtId ||
-        (thought.status !== "Completed" && normalizedTaskText(thought.text) === taskText)
+        (!task.sourceThoughtId && thought.status === "In progress" && normalizedTaskText(thought.text) === taskText)
           ? { ...thought, status: "Completed" as const }
           : thought
       ),
@@ -1216,79 +1237,61 @@ export default function AtlasApp({ initialState, fixedProfile, onStateChange, on
     if (returnHome) navigate("home");
   }
 
-  function parkTask(values: { completed: string; remains: string; nextAction: string; futureNote: string; resumeWindow: string }) {
+  function parkTask({ resumeDate, ...values }: ParkingDetails) {
     const task = state.tasks.find((item) => item.id === state.focus?.taskId);
     if (!task) return;
-    const point = { id: makeId("parking"), ...values, createdAt: new Date().toISOString() };
-    updateState((current) => ({
-      ...current,
-      focus: null,
-      tasks: [...current.tasks.map((item) =>
-        item.id === task.id ? { ...item, status: "Parked" as const } : item
-      ), {
-        id: makeId("resume"),
-        title: values.nextAction,
-        size: "Small" as const,
-        minutes: 30,
-        status: "Ready" as const,
-        kind: task.kind,
-        section: "Tomorrow" as const,
-        plannedFor: localDateKey(1),
-        projectId: task.projectId,
-      }],
-      projects: current.projects.map((project) =>
-        project.id === task.projectId
-          ? { ...project, currentStep: values.nextAction, nextStep: values.remains, parkingHistory: [...project.parkingHistory, point] }
-          : project
-      ),
-    }));
-    setParking(false);
-    setToast("Parked. Your notes are saved and the next action is planned.");
-    navigate(task.projectId ? "project" : "plan");
-  }
-
-  function handleUrgent(thought: Thought) {
-    const currentTask = state.tasks.find((task) => task.id === state.focus?.taskId);
-    if (!currentTask) return;
-    const quickNote = {
-      completed: "Saved current progress before the urgent interruption",
-      remains: "Resume the current step",
-      nextAction: `Resume ${currentTask.title}`,
-      futureNote: "Urgent sink leak interrupted this session. The current work is saved; resume from the current step.",
-      resumeWindow: "Tomorrow at 6:00 PM",
-    };
-    const point = { id: makeId("parking"), ...quickNote, createdAt: new Date().toISOString() };
-    const urgentTask: Task = {
+    const point = { id: makeId("parking"), ...values, resumeWindow: displayDate(resumeDate), createdAt: new Date().toISOString() };
+    const thought = state.thoughts.find((item) => item.id === urgentToHandle?.id && item.status === "Captured");
+    const urgentTask: Task | undefined = thought && {
       id: makeId("urgent"),
       title: thought.text.replace(/[.!]$/, ""),
       size: thought.prediction.size,
-      minutes: thought.prediction.minutes,
+      minutes: Math.max(5, thought.prediction.minutes || 5),
       status: "In progress",
       kind: "Responsibility",
       section: "After work",
       urgent: true,
       plannedFor: localDateKey(),
-      currentStep: "Stop the leak and prevent further damage",
-      endGoal: "The leak is contained and the next repair action is clear.",
+      sourceThoughtId: thought.id,
     };
     updateState((current) => ({
       ...current,
-      thoughts: current.thoughts.map((item) => item.id === thought.id ? { ...item, status: "In progress" } : item),
+      thoughts: current.thoughts.map((item) => item.id === thought?.id ? { ...item, status: "In progress" } : item),
       tasks: [
         ...current.tasks.map((item) =>
-          item.id === currentTask.id
-            ? { ...item, status: "Parked" as const, currentStep: quickNote.nextAction, futureNote: quickNote.futureNote }
+          item.id === task.id
+            ? { ...item, status: "Parked" as const, currentStep: values.nextAction, futureNote: values.futureNote, plannedFor: resumeDate }
             : item
         ),
-        urgentTask,
+        ...(urgentTask ? [urgentTask] : []),
       ],
-      focus: { taskId: urgentTask.id, startedAt: new Date().toISOString(), plannedMinutes: urgentTask.minutes, remainingMinutes: urgentTask.minutes, overrun: false, resumed: false },
-      projects: current.projects.map((project) => project.id === currentTask.projectId ? { ...project, parkingHistory: [...project.parkingHistory, point] } : project),
+      focus: urgentTask ? { taskId: urgentTask.id, startedAt: point.createdAt, plannedMinutes: urgentTask.minutes, remainingMinutes: urgentTask.minutes, overrun: false, resumed: false } : null,
+      projects: current.projects.map((project) => project.id === task.projectId
+        ? { ...project, currentStep: values.nextAction, nextStep: values.remains || project.nextStep, parkingHistory: [...project.parkingHistory, point] }
+        : project),
     }));
-    setToast("Development work parked. The urgent sink leak is now active.");
+    setToast(urgentTask ? `Task parked. ${urgentTask.title} is now active.` : "Parked. Your note and resume date are saved.");
+    navigate(urgentTask ? "focus" : task.projectId ? "project" : "plan");
   }
 
   const activeTask = state.tasks.find((task) => task.id === state.focus?.taskId);
+
+  function addOptionalTask(moveHousehold: boolean, moveInvestment = false) {
+    const tomorrow = localDateKey(1);
+    const optional: Task = {
+      id: makeId("optional"), title: "Organize the garage shelf", size: "Medium", minutes: optionalTaskMinutes,
+      status: "Ready", kind: "Responsibility", section: "Evening", plannedFor: moveHousehold ? tomorrow : localDateKey(),
+    };
+    updateState((current) => ({
+      ...current,
+      tasks: [
+        ...current.tasks.map((task) => moveInvestment && task.id === "build-atlas" ? { ...task, plannedFor: tomorrow } : task),
+        optional,
+      ],
+    }));
+    setTradeoff(false);
+    setToast(moveHousehold ? "Household task added to tomorrow." : moveInvestment ? "App Development moved to tomorrow." : "Household task added to today.");
+  }
 
   return (
     <div className={screen === "focus" ? "app focus-app" : "app"}>
@@ -1302,7 +1305,7 @@ export default function AtlasApp({ initialState, fixedProfile, onStateChange, on
       )}
       <div className={screen === "focus" ? "" : "page-shell"}>
         {parking && activeTask ? (
-          <ParkingWorkflow task={activeTask} onCancel={() => setParking(false)} onPark={parkTask} />
+          <ParkingWorkflow task={activeTask} urgent={urgentToHandle} onCancel={() => { setParking(false); setUrgentToHandle(undefined); }} onPark={parkTask} />
         ) : (
           <>
             {state.profile === "requester" ? (
@@ -1313,6 +1316,7 @@ export default function AtlasApp({ initialState, fixedProfile, onStateChange, on
                   : <CaptureScreen profile="requester" corrections={state.corrections} onCapture={capture} />
             ) : (
               <>
+                {activeTask && screen !== "focus" && <button className="secondary-button wide-button" onClick={() => navigate("focus")}>Return to focus · {activeTask.title}</button>}
                 {screen === "home" && <HomeScreen state={state} onNavigate={navigate} onStart={startTask} onComplete={completeTask} />}
                 {screen === "capture" && <CaptureScreen profile="planner" corrections={state.corrections} onCapture={capture} />}
                 {screen === "inbox" && <InboxScreen thoughts={state.thoughts} onPrediction={correctPrediction} onPlan={addThoughtToPlan} />}
@@ -1322,27 +1326,12 @@ export default function AtlasApp({ initialState, fixedProfile, onStateChange, on
                     onStart={startTask}
                     onComplete={completeTask}
                     tradeoff={tradeoff}
-                    onAddOptional={() => setTradeoff(true)}
-                    onResolveTradeoff={(move) => {
-                      const optional: Task = {
-                        id: makeId("optional"),
-                        title: "Organize the garage shelf",
-                        size: "Medium",
-                        minutes: 45,
-                        status: "Ready",
-                        kind: "Responsibility",
-                        section: move ? "Tomorrow" : "Evening",
-                        plannedFor: move ? localDateKey(1) : localDateKey(),
-                      };
-                      updateState((current) => ({
-                        ...current,
-                        tasks: move
-                          ? [...current.tasks, optional]
-                          : [...current.tasks.filter((task) => task.id !== "build-atlas"), optional],
-                      }));
-                      setTradeoff(false);
-                      setToast(move ? planningConversation.adjusted : "App Development was removed from tonight.");
+                    onAddOptional={() => {
+                      const capacity = calculateCapacity(state.tasks.filter((task) => taskIsForDate(task, localDateKey())));
+                      if (capacity.bufferMinutes >= eveningBuffer + optionalTaskMinutes) addOptionalTask(false);
+                      else setTradeoff(true);
                     }}
+                    onResolveTradeoff={(move) => addOptionalTask(move, !move)}
                   />
                 )}
                 {screen === "projects" && <ProjectsScreen state={state} onOpen={() => navigate("project")} />}
@@ -1352,11 +1341,11 @@ export default function AtlasApp({ initialState, fixedProfile, onStateChange, on
                   <FocusScreen
                     state={state}
                     onComplete={(task) => completeTask(task, true)}
-                    onOverrun={() => updateState((current) => ({ ...current, focus: current.focus ? { ...current.focus, overrun: true, remainingMinutes: 0 } : null }))}
-                    onContinue={(minutes) => updateState((current) => ({ ...current, focus: current.focus ? { ...current.focus, overrun: false, remainingMinutes: minutes } : null }))}
+                    onOverrun={account ? undefined : () => updateState((current) => ({ ...current, focus: current.focus ? { ...current.focus, overrun: true, remainingMinutes: 0 } : null }))}
+                    onContinue={(minutes) => updateState((current) => ({ ...current, focus: current.focus ? { ...current.focus, overrun: false, remainingMinutes: minutes, endsAt: new Date(Date.now() + minutes * 60_000).toISOString() } : null }))}
                     onParking={() => setParking(true)}
                     onReplan={() => navigate("plan")}
-                    onUrgent={handleUrgent}
+                    onUrgent={(thought) => { setUrgentToHandle(thought); setParking(true); }}
                   />
                 )}
                 {screen === "settings" && <SettingsScreen state={state} account={account} onNavigate={navigate} />}

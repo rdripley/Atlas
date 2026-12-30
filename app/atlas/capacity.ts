@@ -10,7 +10,6 @@ export interface CapacityResult {
 export function calculateCapacity(tasks: Task[]): CapacityResult {
   const tonight = tasks.filter(
     (task) =>
-      task.section !== "Tomorrow" &&
       task.section !== "Workday" &&
       task.section !== "Morning" &&
       task.status !== "Completed",

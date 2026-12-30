@@ -96,6 +96,7 @@ export interface Correction {
 export interface FocusSession {
   taskId: string;
   startedAt: string;
+  endsAt?: string;
   plannedMinutes: number;
   remainingMinutes: number;
   overrun: boolean;

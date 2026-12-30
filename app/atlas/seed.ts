@@ -38,6 +38,7 @@ const tasks: Task[] = [
   },
   {
     id: "dog-food",
+    sourceThoughtId: "seed-thought-1",
     title: "Pick up dog food",
     size: "Small",
     minutes: 15,
